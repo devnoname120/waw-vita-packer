@@ -2,8 +2,6 @@
 
 const engineBadge = document.getElementById("engineBadge");
 const engineText = document.getElementById("engineText");
-const hdToggle = document.getElementById("hdToggle");
-const dropGrid = document.getElementById("dropGrid");
 const swapNotice = document.getElementById("swapNotice");
 
 const slots = {
@@ -67,11 +65,9 @@ function setEngineState(kind, text) {
 }
 
 function updateBuildButton() {
-  const needHd = hdToggle.checked;
   const iphoneOk = Boolean(slots.iphone.info && slots.iphone.info.ok && slots.iphone.buffer);
-  const ipadOk = !needHd || Boolean(slots.ipad.info && slots.ipad.info.ok && slots.ipad.buffer);
-  const alreadyMergedConflict =
-    needHd && slots.iphone.info && slots.iphone.info.already_merged;
+  const ipadOk = Boolean(slots.ipad.info && slots.ipad.info.ok && slots.ipad.buffer);
+  const alreadyMergedConflict = Boolean(slots.iphone.info && slots.iphone.info.already_merged);
   buildBtn.disabled = !engineReady || busyBuilding || !iphoneOk || !ipadOk || alreadyMergedConflict;
 }
 
@@ -95,9 +91,9 @@ function renderSlot(slotKey) {
   }
 
   if (s.info.ok) {
-    if (slotKey === "iphone" && hdToggle.checked && s.info.already_merged) {
+    if (slotKey === "iphone" && s.info.already_merged) {
       s.zone.classList.add("invalid");
-      s.status.innerHTML = `<div class="status-pill status-err"><strong>${escapeHtml(s.file.name)}</strong><br/>Already contains merged HD shaders. Use the original unmodified iPhone v1.5.0 IPA (or uncheck HD upgrade to repack SD).</div>`;
+      s.status.innerHTML = `<div class="status-pill status-err"><strong>${escapeHtml(s.file.name)}</strong><br/>Already contains merged HD shaders. Use the original unmodified iPhone v1.5.0 IPA.</div>`;
       updateBuildButton();
       return;
     }
@@ -190,14 +186,6 @@ function wireDropzone(slotKey) {
   });
 }
 
-hdToggle.addEventListener("change", () => {
-  const useHd = hdToggle.checked;
-  slots.ipad.zone.classList.toggle("hidden-slot", !useHd);
-  dropGrid.classList.toggle("single", !useHd);
-  renderSlot("iphone");
-  renderSlot("ipad");
-});
-
 function appendLog(line) {
   const ts = new Date().toLocaleTimeString();
   progressLog.textContent += `[${ts}] ${line}\n`;
@@ -228,12 +216,8 @@ buildBtn.addEventListener("click", () => {
   appendLog("Starting local build...");
 
   const iphoneCopy = slots.iphone.buffer.slice(0);
-  const transfer = [iphoneCopy];
-  let ipadCopy = null;
-  if (hdToggle.checked && slots.ipad.buffer) {
-    ipadCopy = slots.ipad.buffer.slice(0);
-    transfer.push(ipadCopy);
-  }
+  const ipadCopy = slots.ipad.buffer.slice(0);
+  const transfer = [iphoneCopy, ipadCopy];
   worker.postMessage(
     { type: "build", iphoneBuffer: iphoneCopy, ipadBuffer: ipadCopy },
     transfer
@@ -268,10 +252,6 @@ worker.onmessage = (event) => {
     // Auto-place into the matching slot if the user dropped iPad into iPhone or vice versa
     if (res.role && res.role !== req.slotKey) {
       const targetKey = res.role;
-      if (targetKey === "ipad" && !hdToggle.checked) {
-        hdToggle.checked = true;
-        hdToggle.dispatchEvent(new Event("change"));
-      }
       slots[targetKey].file = req.file;
       slots[targetKey].buffer = req.buf;
       slots[targetKey].info = { ...res, swapped: false };

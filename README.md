@@ -6,7 +6,7 @@ Browser tool that turns your own *Call of Duty: World at War Zombies* iOS IPAs i
 **Use it:** https://devnoname120.github.io/waw-vita-packer/
 
 - Base game (required): iPhone v1.5.0 (`com.activision.callofduty`), decrypted.
-- HD graphics (optional, recommended): iPad HD v1.5.0 (`com.activision.kiwipad`).
+- HD graphics (required): iPad HD v1.5.0 (`com.activision.kiwipad`).
 
 All processing runs locally in your browser (Python via Pyodide/WebAssembly). Your IPAs are never
 uploaded. This repository contains no game assets.
