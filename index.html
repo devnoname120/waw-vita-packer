@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WAW Zombies PS Vita — Browser HD Merger &amp; PSARC Packer</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="bg-vignette" aria-hidden="true"></div>
+
+  <main class="container">
+    <header class="hero">
+      <div class="hero-top">
+        <span class="pill pill-privacy">100% Local in Browser &mdash; Zero Uploads</span>
+        <span id="engineBadge" class="pill pill-loading">
+          <span class="dot"></span>
+          <span id="engineText">Loading Python engine&hellip;</span>
+        </span>
+      </div>
+      <h1>Call of Duty: World at War Zombies<br /><span>PS Vita Data Packer</span></h1>
+      <p class="subtitle">
+        Drop your legally owned iOS <code>.ipa</code> files below to validate versions, merge iPad HD models,
+        normal maps, and dynamic lighting, and download a single ready-to-copy <code>kiwi.app.psarc</code>
+        &mdash; no command line required.
+      </p>
+    </header>
+
+    <!-- STEP 1: Required versions guide -->
+    <section class="card" aria-labelledby="step1-title">
+      <div class="card-head">
+        <span class="step-num">1</span>
+        <div>
+          <h2 id="step1-title">Check Required IPA Versions</h2>
+          <p class="muted">Select the exact supported versions below. Other versions or games are rejected automatically.</p>
+        </div>
+      </div>
+
+      <div class="guide-grid">
+        <div class="guide-box">
+          <div class="guide-badge req">Required &bull; Base Game</div>
+          <h3>iPhone Edition &mdash; <code>v1.5.0</code></h3>
+          <ul>
+            <li><strong>App:</strong> Call of Duty: World at War: Zombies</li>
+            <li><strong>Bundle ID:</strong> <code>com.activision.callofduty</code></li>
+            <li><strong>Status:</strong> Decrypted (<code>cryptid = 0</code>), unmodified</li>
+            <li><strong>Maps:</strong> Nacht, Verr&uuml;ckt, Shi No Numa, Der Riese</li>
+          </ul>
+          <p class="warn-note">Do <strong>not</strong> use <em>Black Ops Zombies</em> or v1.1.0.</p>
+        </div>
+
+        <div class="guide-box">
+          <div class="guide-badge rec">Recommended &bull; HD Graphics</div>
+          <h3>iPad HD Edition &mdash; <code>v1.5.0</code></h3>
+          <ul>
+            <li><strong>App:</strong> Call of Duty: World at War: Zombies HD</li>
+            <li><strong>Bundle ID:</strong> <code>com.activision.kiwipad</code></li>
+            <li><strong>Adds:</strong> HD player/weapon/zombie models, normal maps &amp; GPU skinning shaders</li>
+            <li><strong>Extra lighting:</strong> Nacht &amp; Verr&uuml;ckt dynamic lights</li>
+          </ul>
+          <p class="muted-note">Only used for HD graphics; all 4 maps and saves come from the iPhone base.</p>
+        </div>
+      </div>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="hdToggle" checked />
+        <span>
+          <strong>Include iPad HD graphics upgrade (recommended)</strong>
+          <span class="muted">Uncheck to pack an SD-only <code>kiwi.app.psarc</code> from just the iPhone IPA.</span>
+        </span>
+      </label>
+    </section>
+
+    <!-- STEP 2: Dropzones -->
+    <section class="card" aria-labelledby="step2-title">
+      <div class="card-head">
+        <span class="step-num">2</span>
+        <div>
+          <h2 id="step2-title">Select Your <code>.ipa</code> Files</h2>
+          <p class="muted">Drag and drop or click to browse. If you swap the two slots by mistake, they will auto-swap.</p>
+        </div>
+      </div>
+
+      <div class="drop-grid" id="dropGrid">
+        <div class="dropzone" id="dropIphone" tabindex="0" role="button" aria-label="Select iPhone Base IPA">
+          <input type="file" id="fileIphone" accept=".ipa,.zip" hidden />
+          <div class="dz-header">
+            <span class="dz-title">iPhone Base IPA <small>(v1.5.0)</small></span>
+            <button type="button" class="btn-clear" id="clearIphone" hidden>Clear</button>
+          </div>
+          <div class="dz-body" id="bodyIphone">
+            <div class="dz-icon">&#128230;</div>
+            <div class="dz-prompt">Drop <code>World at War Zombies 1.5.0.ipa</code> here or <strong>click to browse</strong></div>
+            <div class="dz-sub">Must be decrypted (<code>com.activision.callofduty</code>)</div>
+          </div>
+          <div class="dz-status" id="statusIphone"></div>
+        </div>
+
+        <div class="dropzone" id="dropIpad" tabindex="0" role="button" aria-label="Select iPad HD IPA">
+          <input type="file" id="fileIpad" accept=".ipa,.zip" hidden />
+          <div class="dz-header">
+            <span class="dz-title">iPad HD IPA <small>(v1.5.0)</small></span>
+            <button type="button" class="btn-clear" id="clearIpad" hidden>Clear</button>
+          </div>
+          <div class="dz-body" id="bodyIpad">
+            <div class="dz-icon">&#10024;</div>
+            <div class="dz-prompt">Drop <code>WAW Zombies HD 1.5.0 (iPad).ipa</code> here or <strong>click to browse</strong></div>
+            <div class="dz-sub">Provides HD models, normal maps &amp; lights (<code>com.activision.kiwipad</code>)</div>
+          </div>
+          <div class="dz-status" id="statusIpad"></div>
+        </div>
+      </div>
+
+      <div id="swapNotice" class="notice" hidden></div>
+    </section>
+
+    <!-- STEP 3: Build & Download -->
+    <section class="card" aria-labelledby="step3-title">
+      <div class="card-head">
+        <span class="step-num">3</span>
+        <div>
+          <h2 id="step3-title">Build &amp; Download <code>kiwi.app.psarc</code></h2>
+          <p class="muted">Merging LZMA archives in WebAssembly typically takes 10&ndash;30 seconds.</p>
+        </div>
+      </div>
+
+      <div class="actions-row">
+        <button type="button" id="buildBtn" class="btn-primary" disabled>
+          Build <code>kiwi.app.psarc</code>
+        </button>
+        <button type="button" id="downloadBtn" class="btn-secondary" hidden>
+          Download <code>kiwi.app.psarc</code>
+        </button>
+      </div>
+
+      <div id="progressWrap" class="progress-wrap" hidden>
+        <div class="progress-top">
+          <span id="progressLabel">Preparing&hellip;</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressBar" class="progress-bar" style="width: 0%"></div>
+        </div>
+        <pre id="progressLog" class="progress-log"></pre>
+      </div>
+
+      <div id="resultBox" class="result-box" hidden></div>
+      <div id="errorBox" class="error-box" hidden></div>
+    </section>
+
+    <!-- STEP 4: Vita install guide -->
+    <section class="card" aria-labelledby="step4-title">
+      <div class="card-head">
+        <span class="step-num">4</span>
+        <div>
+          <h2 id="step4-title">Install on Your PS Vita</h2>
+          <p class="muted">Only two files are needed on the console.</p>
+        </div>
+      </div>
+
+      <ol class="install-steps">
+        <li>Install <code>waw.vpk</code> on your PS Vita using <strong>VitaShell</strong>.</li>
+        <li>Copy the downloaded <code>kiwi.app.psarc</code> to <code>ux0:data/waw/kiwi.app.psarc</code> (over USB or FTP). Make sure the filename is exact.</li>
+        <li>Launch <strong>Call of Duty: World at War Zombies</strong> from LiveArea &mdash; the loader reads <code>kiwi.app.psarc</code> directly with no loose files needed.</li>
+      </ol>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>
