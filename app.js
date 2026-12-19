@@ -100,7 +100,7 @@ function renderSlot(slotKey) {
     s.zone.classList.add("valid");
     const extra = slotKey === "iphone"
       ? `Decrypted &bull; ${s.info.maps.length} maps (${escapeHtml(s.info.maps.join(", "))})`
-      : `HD donor ready &bull; ${escapeHtml(s.info.maps.join(", "))} lights`;
+      : `HD assets ready &bull; HD textures, models, shaders &amp; ${escapeHtml(s.info.maps.join(", "))} lights`;
     s.status.innerHTML = `<div class="status-pill status-ok">
       <strong>&#10004; ${escapeHtml(s.file.name)}</strong> (${formatBytes(s.file.size)})<br/>
       <code>${escapeHtml(s.info.bundle_id)}</code> &bull; v${escapeHtml(s.info.version)}<br/>
@@ -290,7 +290,7 @@ worker.onmessage = (event) => {
 
     const r = msg.report;
     const hdLine = r.hd_enabled
-      ? `<br/><strong>HD Merge:</strong> ${r.material_sets} weapon material sets, ${r.new_materials} new materials, ${r.nacht_lights} Nacht lights, ${r.verruckt_lights} Verr&uuml;ckt lights`
+      ? `<br/><strong>HD Merge:</strong> HD player/weapon/zombie textures, models &amp; shaders (${r.material_sets} weapon material sets, ${r.new_materials} new materials, ${r.nacht_lights} Nacht &amp; ${r.verruckt_lights} Verr&uuml;ckt lights)`
       : `<br/><strong>Mode:</strong> SD Base (iPhone v${escapeHtml(r.iphone_version)})`;
     resultBox.innerHTML = `
       <strong>&#10004; Built <code>${escapeHtml(r.filename)}</code> (${formatBytes(r.bytes)})</strong>
