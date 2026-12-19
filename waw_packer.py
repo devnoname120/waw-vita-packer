@@ -246,165 +246,190 @@ def replace_entries(original: bytes, replacements: dict[str, bytes]) -> bytes:
 
 
 def merge_resource_classes(base: bytes, donor: bytes, selected: set[int], prepend: bool = False) -> bytes:
-    old, incoming = classes_in(base), classes_in(donor)
-    old_materials = {
-        name: raw[8:] for kind, _, _, rows in old if kind == MATERIAL for name, raw in rows
+    """Merge graphics resources, retaining current-version entries absent in HD.
+
+    Shared materials keep the original engine's software/hardware depth offsets.
+    Weapon overrides already retain those offsets: replacing the arm material's
+    offset with the iPad value would put the gun and hands in different depth
+    ranges, making the gun show through the hand despite correct skinning.
+    """
+    assert group_sections(base)[0] == group_sections(donor)[0]
+    incoming = {
+        kind: (omitted, sized, rows)
+        for kind, omitted, sized, rows in classes_in(donor)
+        if kind in selected
     }
-    candidates = {}
-    for kind, omitted, sized, rows in incoming:
-        if kind == MATERIAL:
-            adjusted = []
-            for name, raw in rows:
-                if name in old_materials:
-                    body = bytearray(raw[8:])
-                    body[5:9] = old_materials[name][5:9]
-                    raw = struct.pack("<II", len(body) + 8, name) + body
-                adjusted.append((name, raw))
-            rows = adjusted
-        if kind in selected:
-            candidates[kind] = (omitted, sized, rows)
     result = []
-    for kind, omitted, sized, rows in old:
-        if kind in candidates:
-            dn, ds, donor_rows = candidates.pop(kind)
+    for kind, omitted, sized, rows in classes_in(base):
+        if kind in incoming:
+            dn, ds, donated = incoming.pop(kind)
             assert (dn, ds) == (omitted, sized)
-            by_name, previous = dict(donor_rows), dict(rows)
-            rows = [(name, by_name.get(name, raw)) for name, raw in rows]
-            rows += [(name, raw) for name, raw in donor_rows if name not in previous]
+            replacements, previous = dict(donated), dict(rows)
+            if kind == MATERIAL:
+                for name in replacements.keys() & previous.keys():
+                    old, new = previous[name], replacements[name]
+                    body_offset = 8 if omitted else 12
+                    if (
+                        len(old) < body_offset + 9
+                        or len(new) < body_offset + 9
+                        or old[body_offset]
+                        or new[body_offset]
+                    ):
+                        raise ValueError(f"Unsupported HD material depth layout: {name:08x}")
+                    replacement = bytearray(new)
+                    replacement[body_offset + 5 : body_offset + 9] = old[
+                        body_offset + 5 : body_offset + 9
+                    ]
+                    replacements[name] = bytes(replacement)
+            rows = [(name, replacements.get(name, raw)) for name, raw in rows]
+            rows += [(name, raw) for name, raw in donated if name not in previous]
         result.append((kind, omitted, sized, rows))
-    extras = [(kind, *value) for kind, value in candidates.items()]
-    result = extras + result if prepend else result + extras
-    rebuilt = pack_group(base, result)
-    assert classes_in(rebuilt) == result
-    return rebuilt
+    extra = [(kind, *value) for kind, value in incoming.items()]
+    return pack_group(base, extra + result if prepend else result + extra)
 
 
 def resource_bodies(group: bytes) -> dict[int, dict[int, bytes]]:
     return {
-        kind: {name: raw[8:] for name, raw in rows}
-        for kind, _, _, rows in classes_in(group)
+        kind: {name: raw[8 if omitted else 12 :] for name, raw in rows}
+        for kind, omitted, _, rows in classes_in(group)
     }
 
 
-def model_materials(body: bytes, material_ids: set[int]) -> list[int]:
+def model_materials(body: bytes, known) -> tuple[int, ...]:
+    """CIwModel ends in its counted array of material resource references."""
     matches = []
-    for offset in range(len(body) - 4):
-        count = u32(body, offset)
-        end = offset + 4 + count * 4
-        if not (1 <= count <= 32 and end <= len(body)):
+    for count in range(1, 33):
+        offset = len(body) - 4 * (count + 1)
+        if offset < 0 or u32(body, offset) != count:
             continue
         refs = struct.unpack_from("<" + "I" * count, body, offset + 4)
-        if all(ref in material_ids for ref in refs):
-            matches.append((offset, list(refs)))
+        if all(name in known for name in refs):
+            matches.append(refs)
     if len(matches) != 1:
-        raise ValueError(f"Expected one model material table, found {len(matches)}")
-    return matches[0][1]
+        raise ValueError("Unsupported or ambiguous model material array")
+    return matches[0]
 
 
-def adapt_weapon_material_sets(old_group: bytes, donor_group: bytes, merged_group: bytes):
-    material_set_kind, gun_kind = 0x13D5A75F, 0x81C32701
-    old = resource_bodies(old_group)
-    donor = resource_bodies(donor_group)
-    merged = resource_bodies(merged_group)
-    old_mats, donor_mats = old[MATERIAL], donor[MATERIAL]
-    old_sets, guns = old[material_set_kind], old[gun_kind]
-    used_ids = {name for rows in merged.values() for name in rows}
+def adapt_weapon_material_sets(original: bytes, donor: bytes, merged: bytes):
+    """Retain override artwork while matching the HD model's surface layout.
 
-    def fresh_id(seed: bytes) -> int:
-        value = u32(hashlib.sha256(seed).digest())
-        while not value or value in used_ids:
-            value = (value + 1) & 0xFFFFFFFF
-        used_ids.add(value)
-        return value
-
-    set_owners: dict[int, set[int]] = {}
-    for gun in guns.values():
-        model_id, set_id = u32(gun, 12), u32(gun, 44)
-        if set_id:
-            set_owners.setdefault(set_id, set()).add(model_id)
-
-    new_materials, reused, replacements, links = [], {}, {}, []
-    for set_id, body in old_sets.items():
-        owners = set_owners.get(set_id, set())
-        if len(owners) != 1:
-            raise ValueError(f"Material set {set_id:08x} must belong to one weapon model")
-        model_id = next(iter(owners))
-        if model_id not in donor[MODEL]:
-            continue
-        old_refs = model_materials(old[MODEL][model_id], set(old_mats))
-        new_refs = model_materials(donor[MODEL][model_id], set(donor_mats))
+    The serialized CItemGun prefix maps models at 12/20/28/36 to material sets
+    at 44/48/52/56. Verified against its ARM Serialise and Resolve methods.
+    This also handles the older HD models splitting or removing mesh surfaces.
+    """
+    material_set, gun_class = 0x13D5A75F, 0x81C32701
+    old, hd, current = map(resource_bodies, (original, donor, merged))
+    materials = current[MATERIAL]
+    sets = {}
+    for name, body in old[material_set].items():
         count = u32(body)
-        if len(body) != 4 + count * 4:
-            raise ValueError(f"Malformed material set {set_id:08x}")
-        override_refs = list(struct.unpack_from("<" + "I" * count, body, 4))
-        if len(override_refs) != len(old_refs):
-            raise ValueError(f"Material set {set_id:08x} length differs from base model")
-
-        old_key = lambda ref: (u32(old_mats[ref], 29), old_mats[ref][1:5])
-        override_by_key: dict[tuple, int] = {}
-        for base_ref, override_ref in zip(old_refs, override_refs):
-            key = old_key(base_ref)
-            if key in override_by_key and override_by_key[key] != override_ref:
-                raise ValueError(f"Ambiguous material override in set {set_id:08x}")
-            override_by_key[key] = override_ref
-
-        old_tex_to_override = {
-            u32(old_mats[b], 29): o for b, o in zip(old_refs, override_refs)
-        }
-        adapted_refs = []
-        for new_ref in new_refs:
-            hd_body = donor_mats[new_ref]
-            hd_key = (u32(hd_body, 29), hd_body[1:5])
-            override_ref = override_by_key.get(hd_key)
-            if override_ref is None:
-                override_ref = old_tex_to_override.get(u32(hd_body, 29))
-            if override_ref is None and len(set(override_refs)) == 1:
-                override_ref = override_refs[0]
-            if override_ref is None:
-                raise ValueError(
-                    f"Cannot map HD material {new_ref:08x} in model {model_id:08x} for set {set_id:08x}"
-                )
-            override_body = old_mats[override_ref]
-            normal_id = u32(hd_body, 33)
-            shader_id = u32(hd_body, len(hd_body) - 4)
-            if normal_id == 0 and shader_id == 0:
-                adapted_refs.append(override_ref)
+        assert len(body) == 4 + count * 4
+        sets[name] = list(struct.unpack_from("<" + "I" * count, body, 4))
+    new_materials, replacements, links = {}, {}, []
+    pap_bases = {
+        name
+        for name, body in old[MATERIAL].items()
+        if not body[0] and u32(body, 33) == 0x91F20DA3
+    }
+    by_body = {body: name for name, body in materials.items() if name not in pap_bases}
+    for gun, body in old[gun_class].items():
+        assert len(body) >= 64
+        for model_offset, set_offset in ((12, 44), (20, 48), (28, 52), (36, 56)):
+            model, set_id = u32(body, model_offset), u32(body, set_offset)
+            assert model == 0 or model in old[MODEL]
+            assert set_id == 0 or set_id in sets
+            if not set_id or model not in hd[MODEL]:
                 continue
-            combined = bytearray(override_body)
-            if len(combined) < 51:
-                combined.extend(b"\0" * (51 - len(combined)))
-            mask = 0x01F80007
-            old_flags = u32(override_body, 1)
-            hd_flags = u32(hd_body, 1)
-            struct.pack_into("<I", combined, 1, (old_flags & ~mask) | (hd_flags & mask))
-            if u32(override_body, 29) == u32(old_mats[old_refs[0]], 29) and override_ref in old_refs:
-                combined[29:33] = hd_body[29:33]
-            combined[33:37] = hd_body[33:37]
-            combined[-4:] = hd_body[-4:]
-            payload = bytes(combined)
-            dedup_key = (override_ref, payload)
-            if dedup_key not in reused:
-                mat_id = fresh_id(struct.pack("<III", set_id, new_ref, override_ref) + payload)
-                reused[dedup_key] = mat_id
-                new_materials.append((mat_id, struct.pack("<II", len(payload) + 8, mat_id) + payload))
-            mat_id = reused[dedup_key]
-            adapted_refs.append(mat_id)
-            links.append(
-                {
-                    "set": f"{set_id:08x}",
-                    "model": f"{model_id:08x}",
-                    "hd_material": f"{new_ref:08x}",
-                    "old_override": f"{override_ref:08x}",
-                    "new_override": f"{mat_id:08x}",
-                }
-            )
-        replacements[set_id] = adapted_refs
-
+            old_order = model_materials(old[MODEL][model], old[MATERIAL])
+            hd_order = model_materials(hd[MODEL][model], hd[MATERIAL])
+            overrides = sets[set_id]
+            assert len(old_order) == len(overrides)
+            new_refs = []
+            for source in hd_order:
+                if source in old_order:
+                    positions = [old_order.index(source)]
+                elif source in old[MATERIAL]:
+                    positions = [
+                        i
+                        for i, name in enumerate(old_order)
+                        if old[MATERIAL][name] == old[MATERIAL][source]
+                    ]
+                elif len(old_order) == 1:
+                    positions = [0]
+                else:
+                    positions = []
+                choices = {(old_order[i], overrides[i]) for i in positions}
+                if len(choices) != 1:
+                    raise ValueError(
+                        f"Ambiguous material mapping for model {model:08x}, material {source:08x}"
+                    )
+                old_source, target = next(iter(choices))
+                hd_body, old_body, override = (
+                    hd[MATERIAL][source],
+                    old[MATERIAL][old_source],
+                    old[MATERIAL][target],
+                )
+                result = bytearray(override)
+                shader = u32(hd_body, len(hd_body) - 4)
+                diffuse = (
+                    u32(hd_body, 29)
+                    if u32(override, 29) == u32(old_body, 29)
+                    else u32(override, 29)
+                )
+                second = (
+                    u32(hd_body, 33)
+                    if u32(override, 33) in (0, u32(old_body, 33))
+                    else u32(override, 33)
+                )
+                if shader in SHADERS and second != u32(hd_body, 33):
+                    raise ValueError(f"Unsupported second-texture override: {target:08x}")
+                mask = 0x01F80007
+                struct.pack_into(
+                    "<I", result, 1, (u32(result, 1) & ~mask) | (u32(hd_body, 1) & mask)
+                )
+                struct.pack_into("<II", result, 29, diffuse, second)
+                struct.pack_into("<I", result, len(result) - 4, shader)
+                result = bytes(result)
+                if result in by_body:
+                    new_id = by_body[result]
+                else:
+                    salt = 0
+                    while True:
+                        new_id = int.from_bytes(
+                            hashlib.sha256(
+                                b"WAW HD material" + struct.pack("<I", salt) + result
+                            ).digest()[:4],
+                            "little",
+                        )
+                        if new_id and new_id not in materials and new_id not in new_materials:
+                            break
+                        salt += 1
+                    new_materials[new_id] = result
+                    by_body[result] = new_id
+                new_refs.append(new_id)
+                links.append(
+                    {
+                        "gun": f"{gun:08x}",
+                        "model": f"{model:08x}",
+                        "set": f"{set_id:08x}",
+                        "source_material": f"{source:08x}",
+                        "old_override": f"{target:08x}",
+                        "new_override": f"{new_id:08x}",
+                    }
+                )
+            if set_id in replacements and replacements[set_id] != new_refs:
+                raise ValueError(f"Conflicting shared material set: {set_id:08x}")
+            replacements[set_id] = new_refs
     result = []
-    for kind, omitted, sized, rows in classes_in(merged_group):
+    for kind, omitted, sized, rows in classes_in(merged):
         if kind == MATERIAL:
-            rows = list(rows) + new_materials
-        elif kind == material_set_kind:
+            assert omitted == 1
+            rows += [
+                (name, struct.pack("<II", len(body) + 8, name) + body)
+                for name, body in new_materials.items()
+            ]
+        elif kind == material_set:
+            assert omitted == 1
             changed = []
             for name, raw in rows:
                 if name in replacements:
@@ -414,7 +439,7 @@ def adapt_weapon_material_sets(old_group: bytes, donor_group: bytes, merged_grou
                 changed.append((name, raw))
             rows = changed
         result.append((kind, omitted, sized, rows))
-    return pack_group(merged_group, result), {
+    return pack_group(merged, result), {
         "material_sets": len(replacements),
         "new_materials": len(new_materials),
         "links": links,
