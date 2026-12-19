@@ -835,7 +835,7 @@ def build_psarc(
     ipad_bytes: bytes | None = None,
     progress=None,
 ) -> tuple[bytes, dict]:
-    """Build kiwi.app.psarc from iPhone IPA + optional iPad HD IPA.
+    """Build waw.psarc from iPhone IPA + optional iPad HD IPA.
 
     Returns (psarc_bytes, report_dict).
     """
@@ -895,16 +895,16 @@ def build_psarc(
             }
         )
 
-    emit(88, f"Packing {len(app_files)} files into kiwi.app.psarc...")
+    emit(88, f"Packing {len(app_files)} files into waw.psarc...")
     psarc = pack_psarc_bytes(app_files)
 
     emit(96, "Verifying PSARC archive & computing SHA-256...")
     verify_psarc_bytes(psarc, len(app_files))
     digest = hashlib.sha256(psarc).hexdigest()
 
-    emit(100, "Done! kiwi.app.psarc is ready to download.")
+    emit(100, "Done! waw.psarc is ready to download.")
     report = {
-        "filename": "kiwi.app.psarc",
+        "filename": "waw.psarc",
         "file_count": len(app_files),
         "bytes": len(psarc),
         "sha256": digest,

@@ -230,7 +230,7 @@ buildBtn.addEventListener("click", () => {
 });
 
 downloadBtn.addEventListener("click", () => {
-  if (lastDownloadUrl) triggerDownload(lastDownloadUrl, "kiwi.app.psarc");
+  if (lastDownloadUrl) triggerDownload(lastDownloadUrl, "waw.psarc");
 });
 
 worker.onmessage = (event) => {
