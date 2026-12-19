@@ -69,6 +69,8 @@ function updateBuildButton() {
   const ipadOk = Boolean(slots.ipad.info && slots.ipad.info.ok && slots.ipad.buffer);
   const alreadyMergedConflict = Boolean(slots.iphone.info && slots.iphone.info.already_merged);
   buildBtn.disabled = !engineReady || busyBuilding || !iphoneOk || !ipadOk || alreadyMergedConflict;
+  slots.iphone.clearBtn.disabled = busyBuilding;
+  slots.ipad.clearBtn.disabled = busyBuilding;
 }
 
 function renderSlot(slotKey) {
@@ -118,6 +120,7 @@ function renderSlot(slotKey) {
 }
 
 function clearSlot(slotKey) {
+  if (busyBuilding) return;
   const s = slots[slotKey];
   s.file = null;
   s.buffer = null;
@@ -138,6 +141,7 @@ async function handleFile(slotKey, file) {
   renderSlot(slotKey);
 
   const buf = await file.arrayBuffer();
+  if (slots[slotKey].file !== file) return;
   s.buffer = buf;
 
   const id = ++inspectSeq;
@@ -153,10 +157,11 @@ async function handleFile(slotKey, file) {
 function wireDropzone(slotKey) {
   const s = slots[slotKey];
   s.zone.addEventListener("click", (e) => {
-    if (e.target === s.clearBtn) return;
+    if (busyBuilding || e.target === s.clearBtn || e.target === s.input) return;
     s.input.click();
   });
   s.zone.addEventListener("keydown", (e) => {
+    if (busyBuilding) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       s.input.click();
@@ -249,8 +254,8 @@ worker.onmessage = (event) => {
     pendingInspects.delete(msg.id);
 
     const res = msg.result;
-    // Auto-place into the matching slot if the user dropped iPad into iPhone or vice versa
-    if (res.role && res.role !== req.slotKey) {
+    // Auto-place into the matching slot if the user dropped a valid iPad IPA into iPhone or vice versa
+    if (res.ok && res.role && res.role !== req.slotKey) {
       const targetKey = res.role;
       slots[targetKey].file = req.file;
       slots[targetKey].buffer = req.buf;
@@ -322,6 +327,16 @@ worker.onmessage = (event) => {
     errorBox.textContent = `Error: ${msg.message}`;
     errorBox.hidden = false;
   }
+};
+
+worker.onerror = (event) => {
+  busyBuilding = false;
+  updateBuildButton();
+  if (!engineReady) {
+    setEngineState("error", "Engine failed to load");
+  }
+  errorBox.textContent = `Worker error: ${event.message || "Failed to initialize Python WebAssembly runtime. Check your connection and reload."}`;
+  errorBox.hidden = false;
 };
 
 wireDropzone("iphone");

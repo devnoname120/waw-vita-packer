@@ -18,7 +18,7 @@ async function ensureReady() {
     await pyodide.loadPackage("lzma");
 
     self.postMessage({ type: "status", message: "Loading WAW HD merger & PSARC packer..." });
-    const resp = await fetch("./waw_packer.py");
+    const resp = await fetch("./waw_packer.py", { cache: "no-cache" });
     if (!resp.ok) {
       throw new Error(`Failed to fetch waw_packer.py (${resp.status})`);
     }
@@ -75,9 +75,13 @@ self.onmessage = async (event) => {
 
     if (msg.type === "inspect") {
       const fn = py.globals.get("_js_inspect");
-      const u8 = new Uint8Array(msg.buffer);
-      const jsonStr = fn(u8, msg.expectedRole || "");
-      fn.destroy();
+      let jsonStr;
+      try {
+        const u8 = new Uint8Array(msg.buffer);
+        jsonStr = fn(u8, msg.expectedRole || "");
+      } finally {
+        fn.destroy();
+      }
       const result = JSON.parse(jsonStr);
       self.postMessage({ type: "inspect_result", id: msg.id, slot: msg.slot, result });
       return;
@@ -90,17 +94,28 @@ self.onmessage = async (event) => {
       const progressCb = (pct, text) => {
         self.postMessage({ type: "progress", pct, message: text });
       };
-      const reportJson = fn(iphoneU8, ipadU8, progressCb);
-      fn.destroy();
+      let reportJson;
+      try {
+        reportJson = fn(iphoneU8, ipadU8, progressCb);
+      } finally {
+        fn.destroy();
+      }
 
       const report = JSON.parse(reportJson);
       const pyBytes = py.globals.get("_last_psarc");
-      const bufView = pyBytes.getBuffer("u8");
-      const outCopy = new Uint8Array(bufView.data.length);
-      outCopy.set(bufView.data);
-      bufView.release();
-      pyBytes.destroy();
-      await py.runPythonAsync("_last_psarc = None");
+      let outCopy;
+      try {
+        const bufView = pyBytes.getBuffer("u8");
+        try {
+          outCopy = new Uint8Array(bufView.data.length);
+          outCopy.set(bufView.data);
+        } finally {
+          bufView.release();
+        }
+      } finally {
+        pyBytes.destroy();
+        await py.runPythonAsync("_last_psarc = None");
+      }
 
       self.postMessage(
         { type: "done", psarc: outCopy.buffer, report },

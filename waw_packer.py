@@ -871,7 +871,7 @@ def build_psarc(
             hd_nacht = z_pad.read(pad_prefix + "nacht.dz")
             hd_verruckt = z_pad.read(pad_prefix + "verruckt.dz")
 
-        emit(35, "Merging HD models, normal maps & shaders into _main.dz (this takes a few seconds)...")
+        emit(35, "Merging HD textures, models, normal maps & shaders into _main.dz (this takes a few seconds)...")
         merged_main, main_detail = normal_main_archive(app_files["_main.dz"], hd_main)
         app_files["_main.dz"] = merged_main
 
