@@ -99,6 +99,37 @@ def is_macho_decrypted(data: bytes) -> bool:
     return _check_macho_slice_decrypted(data, 0, len(data))
 
 
+def _decompress_lzma_alone(data: bytes, offset: int, expected: int) -> bytes:
+    """Decompress a legacy LZMA (.lzma / FORMAT_ALONE) entry using FORMAT_RAW.
+
+    Pyodide's WebAssembly liblzma rejects FORMAT_ALONE streams whose 13-byte
+    header specifies an explicit uncompressed size (raising 'Corrupt input
+    data'). Parsing the 13-byte header explicitly and decoding via FORMAT_RAW
+    with FILTER_LZMA1 works identically in both CPython and Pyodide.
+    """
+    if offset + 13 > len(data):
+        raise ValueError("Truncated LZMA header")
+    props = data[offset]
+    if props >= 225:
+        raise ValueError(f"Invalid LZMA properties byte: {props:#x}")
+    pb = props // 45
+    rem = props % 45
+    lp = rem // 9
+    lc = rem % 9
+    dict_size = struct.unpack_from("<I", data, offset + 1)[0]
+    hdr_size = struct.unpack_from("<Q", data, offset + 5)[0]
+    if hdr_size != 0xFFFFFFFFFFFFFFFF and hdr_size != expected:
+        raise ValueError(f"LZMA header size {hdr_size} != expected {expected}")
+    dec = lzma.LZMADecompressor(
+        format=lzma.FORMAT_RAW,
+        filters=[{"id": lzma.FILTER_LZMA1, "lc": lc, "lp": lp, "pb": pb, "dict_size": dict_size}],
+    )
+    out = dec.decompress(memoryview(data)[offset + 13 :], max_length=expected)
+    if len(out) != expected:
+        raise ValueError(f"Decompressed size {len(out)} != expected {expected}")
+    return out
+
+
 # ---- DTRZ & Marmalade group binary helpers (from tools/waw_hd_assets.py) ----
 def archive_entries(data: bytes) -> dict[str, tuple[bytes, int]]:
     if data[:4] != b"DTRZ":
@@ -124,7 +155,7 @@ def archive_entries(data: bytes) -> dict[str, tuple[bytes, int]]:
             raise ValueError(f"Corrupt DTRZ offset for {name}")
         expected = size_b or size_a
         if method == 0x200:
-            payload = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(data[offset:])
+            payload = _decompress_lzma_alone(data, offset, expected)
         elif method == 0x100:
             payload = data[offset : offset + expected]
         else:
