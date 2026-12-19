@@ -11,6 +11,7 @@ import lzma
 import plistlib
 import struct
 import zipfile
+import zlib
 from xml.parsers.expat import ExpatError
 
 # ---- Marmalade / DTRZ constants (identical to tools/waw_hd_assets.py) ----
@@ -222,27 +223,31 @@ def pack_group(base: bytes, classes) -> bytes:
     )
 
 
-def replace_entries(original: bytes, replacements: dict[str, bytes]) -> bytes:
+def repack_dz_stored(original: bytes, replacements: dict[str, bytes] | None = None) -> bytes:
+    """Repack a DTRZ archive with all entries stored uncompressed (method 0x100).
+
+    Eliminates slow guest ARMv6 LZMA decompression on PS Vita; compression is
+    handled much faster at the outer PSARC 1.4 zlib block layer instead.
+    """
+    replacements = replacements or {}
     entries = archive_entries(original)
     assert replacements.keys() <= entries.keys()
-    output = bytearray(original)
+    max_slot = max(slot for _, slot in entries.values())
+    header_end = max_slot + 16
+    output = bytearray(original[:header_end])
     for name, (old, slot) in entries.items():
-        if name not in replacements:
-            continue
-        body = replacements[name]
-        compressed = lzma.compress(
-            body,
-            format=lzma.FORMAT_ALONE,
-            filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 16, "lc": 3, "lp": 0, "pb": 2}],
-        )
-        compressed = compressed[:5] + struct.pack("<Q", len(body)) + compressed[13:]
-        struct.pack_into("<4I", output, slot, len(output), len(body), len(body), 0x200)
-        output.extend(compressed)
+        body = replacements.get(name, old)
+        struct.pack_into("<4I", output, slot, len(output), len(body), len(body), 0x100)
+        output.extend(body)
     rebuilt = archive_entries(bytes(output))
     assert rebuilt.keys() == entries.keys()
     for name, (old, _) in entries.items():
         assert rebuilt[name][0] == replacements.get(name, old), name
     return bytes(output)
+
+
+def replace_entries(original: bytes, replacements: dict[str, bytes]) -> bytes:
+    return repack_dz_stored(original, replacements)
 
 
 def merge_resource_classes(base: bytes, donor: bytes, selected: set[int], prepend: bool = False) -> bytes:
@@ -767,8 +772,13 @@ def inspect_ipa(ipa_bytes: bytes, expected_role: str | None = None) -> dict:
 
 
 # ---- PSARC 1.4 in-memory packer (exact format of tools/pack_psarc.py) ----
-def pack_psarc_bytes(file_map: dict[str, bytes], block_size: int = PSARC_BLOCK_SIZE) -> bytes:
-    """Pack a {relative_path: bytes} dictionary into an uncompressed PSARC 1.4 archive."""
+def pack_psarc_bytes(
+    file_map: dict[str, bytes],
+    block_size: int = PSARC_BLOCK_SIZE,
+    use_zlib: bool = True,
+    min_saving: int = 10,
+) -> bytes:
+    """Pack a {relative_path: bytes} dictionary into a PSARC 1.4 archive."""
     items = sorted(file_map.items(), key=lambda kv: kv[0])
     if not items:
         raise ValueError("Nothing to pack into PSARC")
@@ -790,9 +800,19 @@ def pack_psarc_bytes(file_map: dict[str, bytes], block_size: int = PSARC_BLOCK_S
         while pos < size:
             chunk = payload[pos : pos + block_size]
             pos += len(chunk)
-            chunks.append(chunk)
-            data_offset += len(chunk)
-            blocks.append(0 if len(chunk) >= (1 << (8 * width)) else len(chunk))
+            packed = zlib.compress(chunk, 6) if use_zlib else None
+            if (
+                packed is not None
+                and len(packed) < len(chunk)
+                and len(packed) * 100 <= len(chunk) * (100 - min_saving)
+            ):
+                chunks.append(packed)
+                data_offset += len(packed)
+                blocks.append(len(packed))
+            else:
+                chunks.append(chunk)
+                data_offset += len(chunk)
+                blocks.append(0 if len(chunk) >= (1 << (8 * width)) else len(chunk))
         digest = hashlib.md5(name.encode("utf-8")).digest() if name else bytes(16)
         entries.append((digest, first, size, offset))
 
@@ -863,6 +883,14 @@ def build_psarc(
     with zipfile.ZipFile(io.BytesIO(iphone_bytes)) as z_phone:
         app_files = _read_app_files(z_phone, phone_info["app_prefix"])
 
+    # kiwi's CAppStoreDB parses Info.plist as plain XML text looking for
+    # CFBundleIdentifier between '>' and '<'. If an IPA ships a binary
+    # bplist00 Info.plist, CAppStoreDB fails to read the bundle ID and forces
+    # "Preview mode: 2 rounds". Always normalize Info.plist to XML.
+    if "Info.plist" in app_files and app_files["Info.plist"].startswith(b"bplist"):
+        plist_obj = plistlib.loads(app_files["Info.plist"])
+        app_files["Info.plist"] = plistlib.dumps(plist_obj, fmt=plistlib.FMT_XML)
+
     merge_stats: dict = {"hd_enabled": ipad_bytes is not None}
     if ipad_bytes is not None:
         with zipfile.ZipFile(io.BytesIO(ipad_bytes)) as z_pad:
@@ -895,8 +923,21 @@ def build_psarc(
             }
         )
 
-    emit(88, f"Packing {len(app_files)} files into waw.psarc...")
-    psarc = pack_psarc_bytes(app_files)
+    repacked_dz = {"_main.dz", "_nacht.dz", "_verruckt.dz"} if ipad_bytes is not None else set()
+    # Never repack *_full.dz: kiwi checksums those tiny (~2 KiB) entitlement
+    # archives against expected hashes and falls back to "Preview mode" if altered.
+    other_dz = sorted(
+        k
+        for k in app_files
+        if k.endswith(".dz") and not k.endswith("_full.dz") and k not in repacked_dz
+    )
+    if other_dz:
+        emit(82, f"Unpacking {len(other_dz)} remaining .dz archives for faster Vita loading...")
+        for dz_name in other_dz:
+            app_files[dz_name] = repack_dz_stored(app_files[dz_name])
+
+    emit(88, f"Packing {len(app_files)} files into waw.psarc (zlib)...")
+    psarc = pack_psarc_bytes(app_files, use_zlib=True)
 
     emit(96, "Verifying PSARC archive & computing SHA-256...")
     verify_psarc_bytes(psarc, len(app_files))
